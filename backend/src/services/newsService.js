@@ -1,240 +1,261 @@
-const db = require("../config/database");
+const { spawn } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+
+const prisma = require("../config/database");
 
 const jobs = new Map();
+const SCRAPER_PATH = path.resolve(__dirname, "../../../scraper/rss/main.py");
+const SCRAPER_PYTHON = path.resolve(__dirname, "../../../scraper/.venv/bin/python");
+const PYTHON_BIN = fs.existsSync(SCRAPER_PYTHON) ? SCRAPER_PYTHON : "python3";
 
-function getAllClusters() {
-  return new Promise((resolve, reject) => {
-    const query = `
-      SELECT c.*, 
-             COUNT(a.id) as articleCount,
-             GROUP_CONCAT(DISTINCT a.source) as sourceList
-      FROM clusters c
-      LEFT JOIN articles a ON a.cluster_id = c.id
-      GROUP BY c.id
-      ORDER BY c.id ASC
-    `;
-
-    db.all(query, [], (err, rows) => {
-      if (err) return reject(err);
-      const clusters = rows.map((r) => ({
-        id: r.id.toString(),
-        name: r.label,
-        label: r.label,
-        summary: r.summary,
-        sizeIndicator: r.size_indicator,
-        timeRange: `${r.start_time.split(" ")[1] || ""} - ${r.end_time.split(" ")[1] || ""}`,
-        startTime: r.start_time,
-        endTime: r.end_time,
-        createdTimestamp: r.created_at,
-        articleCount: r.articleCount || 0,
-        sources: r.sourceList ? r.sourceList.split(",") : []
-      }));
-      resolve(clusters);
-    });
-  });
-}
-
-function getClusterById(id) {
-  return new Promise((resolve, reject) => {
-    db.get("SELECT * FROM clusters WHERE id = ?", [id], (err, clusterRow) => {
-      if (err) return reject(err);
-      if (!clusterRow) return resolve(null);
-
-      db.all("SELECT * FROM articles WHERE cluster_id = ? ORDER BY timestamp_raw DESC", [id], (err2, articleRows) => {
-        if (err2) return reject(err2);
-
-        const sources = Array.from(new Set(articleRows.map(a => a.source)));
-        const articles = articleRows.map(a => {
-          const img = a.image_url || "https://images.unsplash.com/photo-1504711434969-e33886168f5c?auto=format&fit=crop&w=600&q=80";
-          return {
-            id: a.id.toString(),
-            title: a.title,
-            headline: a.title,
-            summary: a.summary,
-            snippet: a.summary,
-            source: a.source,
-            published: a.published,
-            publishedAt: a.published,
-            publishedTime: a.published,
-            timestampRaw: a.timestamp_raw || Date.now(),
-            url: a.url,
-            imageUrl: img,
-            image_url: img
-          };
-        });
-
-        resolve({
-          id: clusterRow.id.toString(),
-          name: clusterRow.label,
-          label: clusterRow.label,
-          summary: clusterRow.summary,
-          sizeIndicator: clusterRow.size_indicator,
-          timeRange: `${clusterRow.start_time.split(" ")[1] || ""} - ${clusterRow.end_time.split(" ")[1] || ""}`,
-          startTime: clusterRow.start_time,
-          endTime: clusterRow.end_time,
-          createdTimestamp: clusterRow.created_at,
-          articleCount: articles.length,
-          sources,
-          articles
-        });
-      });
-    });
-  });
-}
-
-function getTimelineData() {
-  return new Promise(async (resolve, reject) => {
-    try {
-      const clusters = await getAllClusters();
-      const timeline = clusters.map((c) => ({
-        id: c.id,
-        label: c.label,
-        start: c.startTime,
-        end: c.endTime,
-        size: c.sizeIndicator,
-        articleCount: c.articleCount,
-        sources: c.sources
-      }));
-      resolve(timeline);
-    } catch (err) {
-      reject(err);
+async function getAllClusters() {
+  const clusters = await prisma.cluster.findMany({
+    include: {
+      articles: {
+        select: {
+          source: true
+        }
+      }
+    },
+    orderBy: {
+      id: 'asc'
     }
   });
-}
 
-function getAllArticles() {
-  return new Promise((resolve, reject) => {
-    const query = `
-      SELECT a.*, c.label as clusterLabel
-      FROM articles a
-      LEFT JOIN clusters c ON a.cluster_id = c.id
-      ORDER BY a.timestamp_raw DESC
-    `;
-    db.all(query, [], (err, rows) => {
-      if (err) return reject(err);
-      const articles = rows.map((r) => {
-        const img = r.image_url || "https://images.unsplash.com/photo-1504711434969-e33886168f5c?auto=format&fit=crop&w=600&q=80";
-        return {
-          id: r.id.toString(),
-          headline: r.title,
-          title: r.title,
-          summary: r.summary,
-          snippet: r.summary,
-          source: r.source,
-          published: r.published,
-          publishedAt: r.published,
-          url: r.url,
-          imageUrl: img,
-          image_url: img,
-          clusterId: r.cluster_id ? r.cluster_id.toString() : null,
-          clusterName: r.clusterLabel || "Uncategorized",
-          status: "Verified"
-        };
-      });
-      resolve(articles);
-    });
+  return clusters.map(c => {
+    const sources = Array.from(new Set(c.articles.map(a => a.source)));
+    return {
+      id: c.id.toString(),
+      name: c.label,
+      label: c.label,
+      summary: c.summary,
+      sizeIndicator: c.sizeIndicator,
+      timeRange: `${c.startTime?.split(" ")[1] || ""} - ${c.endTime?.split(" ")[1] || ""}`,
+      startTime: c.startTime,
+      endTime: c.endTime,
+      createdTimestamp: c.createdAt || "Recently",
+      articleCount: c.articles.length,
+      sources: sources
+    };
   });
 }
 
-function getSourcesData() {
-  return new Promise((resolve, reject) => {
-    const query = `
-      SELECT 
-        source,
-        COUNT(id) as totalArticles,
-        COUNT(DISTINCT cluster_id) as totalClusters,
-        MAX(published) as lastUpdated
-      FROM articles
-      GROUP BY source
-    `;
-    db.all(query, [], (err, rows) => {
-      if (err) return reject(err);
-      const sources = rows.map((r) => ({
-        id: r.source.toLowerCase().replace(/[^a-z0-9]/g, "-"),
-        name: r.source,
-        checked: true,
-        count: r.totalArticles,
-        totalArticles: r.totalArticles,
-        totalClusters: r.totalClusters,
-        lastUpdated: r.lastUpdated || "Recently",
-        status: "Active"
-      }));
-      resolve(sources);
-    });
-  });
-}
+async function getClusterById(id) {
+  const clusterId = parseInt(id, 10);
+  if (isNaN(clusterId)) return null;
 
-function getAnalyticsData() {
-  return new Promise(async (resolve, reject) => {
-    try {
-      const articles = await getAllArticles();
-      const clusters = await getAllClusters();
-
-      // Articles per source
-      const sourceMap = {};
-      articles.forEach((a) => {
-        sourceMap[a.source] = (sourceMap[a.source] || 0) + 1;
-      });
-      const articlesPerSource = Object.keys(sourceMap).map((src) => ({
-        source: src,
-        count: sourceMap[src]
-      }));
-
-      // Largest clusters
-      const largestClusters = clusters
-        .map((c) => ({ id: c.id, label: c.label, articleCount: c.articleCount }))
-        .sort((a, b) => b.articleCount - a.articleCount);
-
-      // Top active topics
-      const totalArts = articles.length || 1;
-      const topTopics = clusters
-        .map((c) => ({
-          id: c.id,
-          name: c.label,
-          count: c.articleCount,
-          percentage: Math.round((c.articleCount / totalArts) * 100)
-        }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 5);
-
-      resolve({
-        articlesPerSource,
-        largestClusters,
-        topTopics,
-        totalArticles: articles.length,
-        totalClusters: clusters.length
-      });
-    } catch (err) {
-      reject(err);
+  const cluster = await prisma.cluster.findUnique({
+    where: { id: clusterId },
+    include: {
+      articles: {
+        orderBy: {
+          timestampRaw: 'desc'
+        }
+      }
     }
   });
+
+  if (!cluster) return null;
+
+  const sources = Array.from(new Set(cluster.articles.map(a => a.source)));
+  const articles = cluster.articles.map(a => {
+    const img = a.imageUrl || "https://images.unsplash.com/photo-1504711434969-e33886168f5c?auto=format&fit=crop&w=600&q=80";
+    return {
+      id: a.id.toString(),
+      title: a.title,
+      headline: a.title,
+      summary: a.summary,
+      snippet: a.summary,
+      source: a.source,
+      published: a.published,
+      publishedAt: a.published,
+      publishedTime: a.published,
+      timestampRaw: a.timestampRaw || Date.now(),
+      url: a.url,
+      imageUrl: img,
+      image_url: img
+    };
+  });
+
+  return {
+    id: cluster.id.toString(),
+    name: cluster.label,
+    label: cluster.label,
+    summary: cluster.summary,
+    sizeIndicator: cluster.sizeIndicator,
+    timeRange: `${cluster.startTime?.split(" ")[1] || ""} - ${cluster.endTime?.split(" ")[1] || ""}`,
+    startTime: cluster.startTime,
+    endTime: cluster.endTime,
+    createdTimestamp: cluster.createdAt || "Recently",
+    articleCount: articles.length,
+    sources,
+    articles
+  };
+}
+
+async function getTimelineData() {
+  const clusters = await getAllClusters();
+  return clusters.map((c) => ({
+    id: c.id,
+    label: c.label,
+    start: c.startTime,
+    end: c.endTime,
+    size: c.sizeIndicator,
+    articleCount: c.articleCount,
+    sources: c.sources
+  }));
+}
+
+async function getAllArticles() {
+  const articles = await prisma.article.findMany({
+    include: {
+      cluster: true
+    },
+    orderBy: {
+      timestampRaw: 'desc'
+    }
+  });
+
+  return articles.map(r => {
+    const img = r.imageUrl || "https://images.unsplash.com/photo-1504711434969-e33886168f5c?auto=format&fit=crop&w=600&q=80";
+    return {
+      id: r.id.toString(),
+      headline: r.title,
+      title: r.title,
+      summary: r.summary,
+      snippet: r.summary,
+      source: r.source,
+      published: r.published,
+      publishedAt: r.published,
+      url: r.url,
+      imageUrl: img,
+      image_url: img,
+      clusterId: r.clusterId ? r.clusterId.toString() : null,
+      clusterName: r.cluster?.label || "Uncategorized",
+      status: "Verified"
+    };
+  });
+}
+
+async function getSourcesData() {
+  const articles = await prisma.article.findMany({
+    select: {
+      source: true,
+      clusterId: true,
+      published: true
+    }
+  });
+
+  const sourceGroups = {};
+  articles.forEach(a => {
+    if (!sourceGroups[a.source]) {
+      sourceGroups[a.source] = {
+        source: a.source,
+        totalArticles: 0,
+        clusterIds: new Set(),
+        lastUpdated: ""
+      };
+    }
+    const group = sourceGroups[a.source];
+    group.totalArticles += 1;
+    if (a.clusterId) {
+      group.clusterIds.add(a.clusterId);
+    }
+    if (!group.lastUpdated || a.published > group.lastUpdated) {
+      group.lastUpdated = a.published;
+    }
+  });
+
+  return Object.values(sourceGroups).map(r => ({
+    id: r.source.toLowerCase().replace(/[^a-z0-9]/g, "-"),
+    name: r.source,
+    checked: true,
+    count: r.totalArticles,
+    totalArticles: r.totalArticles,
+    totalClusters: r.clusterIds.size,
+    lastUpdated: r.lastUpdated || "Recently",
+    status: "Active"
+  }));
+}
+
+async function getAnalyticsData() {
+  const articles = await getAllArticles();
+  const clusters = await getAllClusters();
+
+  // Articles per source
+  const sourceMap = {};
+  articles.forEach((a) => {
+    sourceMap[a.source] = (sourceMap[a.source] || 0) + 1;
+  });
+  const articlesPerSource = Object.keys(sourceMap).map((src) => ({
+    source: src,
+    count: sourceMap[src]
+  }));
+
+  // Largest clusters
+  const largestClusters = clusters
+    .map((c) => ({ id: c.id, label: c.label, articleCount: c.articleCount }))
+    .sort((a, b) => b.articleCount - a.articleCount);
+
+  // Top active topics
+  const totalArts = articles.length || 1;
+  const topTopics = clusters
+    .map((c) => ({
+      id: c.id,
+      name: c.label,
+      count: c.articleCount,
+      percentage: Math.round((c.articleCount / totalArts) * 100)
+    }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+
+  return {
+    articlesPerSource,
+    largestClusters,
+    topTopics,
+    totalArticles: articles.length,
+    totalClusters: clusters.length
+  };
 }
 
 function triggerIngestion() {
   const jobId = "job-" + Date.now();
-  jobs.set(jobId, { status: "running", startTime: Date.now() });
+  jobs.set(jobId, { status: "running", startTime: Date.now(), error: null });
 
-  setTimeout(() => {
-    jobs.set(jobId, { status: "completed", endTime: Date.now() });
+  const python = spawn(PYTHON_BIN, [SCRAPER_PATH], {
+    env: process.env,
+    cwd: path.dirname(SCRAPER_PATH)
+  });
 
-    const stmt = db.prepare(`
-      INSERT INTO articles (title, summary, url, source, published, timestamp_raw, content, image_url, cluster_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const newId = Date.now();
-    stmt.run(
-      `Live Breakdown: Tech & Market Sentiment Shifts post-Ingestion #${Math.floor(Math.random() * 100)}`,
-      "Real-time news monitoring algorithms detected renewed market activity following automated feed ingestion.",
-      `https://www.reuters.com/technology/`,
-      "Reuters",
-      "Just now",
-      newId,
-      "Live ingestion contents...",
-      "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=600&q=80",
-      1
-    );
-    stmt.finalize();
-  }, 2500);
+  let stderr = "";
+
+  python.stderr.on("data", (chunk) => {
+    stderr += chunk.toString();
+  });
+
+  python.on("error", (error) => {
+    jobs.set(jobId, {
+      status: "failed",
+      endTime: Date.now(),
+      error: error.message
+    });
+    console.error("Failed to start ingestion pipeline", error);
+  });
+
+  python.on("close", (code) => {
+    if (code === 0) {
+      jobs.set(jobId, { status: "completed", endTime: Date.now() });
+      return;
+    }
+
+    jobs.set(jobId, {
+      status: "failed",
+      endTime: Date.now(),
+      error: stderr.trim() || `Ingestion exited with code ${code}`
+    });
+    console.error("Ingestion pipeline failed", stderr.trim() || code);
+  });
 
   return { jobId };
 }

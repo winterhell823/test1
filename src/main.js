@@ -1,4 +1,3 @@
-import { initialSources, initialClusters, topActiveTopics } from './data/mockData.js';
 import { renderSidebar } from './components/Sidebar.js';
 import { renderHeader } from './components/Header.js';
 import { renderOverviewCard } from './components/OverviewCard.js';
@@ -24,12 +23,12 @@ import {
 // Application State
 let state = {
   activeTab: 'dashboard',
-  sources: JSON.parse(JSON.stringify(initialSources)),
-  clusters: JSON.parse(JSON.stringify(initialClusters)),
+  sources: [],
+  clusters: [],
   timeline: [],
   articles: [],
   analytics: null,
-  topTopics: JSON.parse(JSON.stringify(topActiveTopics)),
+  topTopics: [],
   searchQuery: '',
   activeCluster: null,
   lastUpdated: 'Just now',
@@ -117,21 +116,26 @@ async function loadBackendData() {
       apiGetAnalytics()
     ]);
 
-    if (clustersData && clustersData.length > 0) {
-      state.clusters = clustersData;
-    }
-    if (timelineData) state.timeline = timelineData;
-    if (articlesData) state.articles = articlesData;
+    state.clusters = clustersData || [];
+    state.timeline = timelineData || [];
+    state.articles = articlesData || [];
+    
     if (analyticsData) {
       state.analytics = analyticsData;
-      if (analyticsData.topTopics) state.topTopics = analyticsData.topTopics;
+      state.topTopics = analyticsData.topTopics || [];
+    } else {
+      state.analytics = null;
+      state.topTopics = [];
     }
-    if (sourcesData && sourcesData.length > 0) {
+
+    if (sourcesData) {
       // Merge check status with backend sources
       state.sources = sourcesData.map(s => {
         const existing = state.sources.find(ex => ex.name === s.name);
         return { ...s, checked: existing ? existing.checked : true };
       });
+    } else {
+      state.sources = [];
     }
   } catch (e) {
     console.warn('Backend link error, keeping active cache state:', e);
